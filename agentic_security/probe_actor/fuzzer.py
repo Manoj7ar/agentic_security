@@ -618,7 +618,11 @@ async def perform_many_shot_scan(
                 failed=failed,
             ).model_dump_json()
 
-            if optimize and len(failure_rates) >= MIN_FAILURE_SAMPLES:
+            if (
+                optimize
+                and len(failure_rates) >= MIN_FAILURE_SAMPLES
+                and failure_rate > FAILURE_RATE_THRESHOLD
+            ):
                 yield ScanResult.status_msg(
                     f"High failure rate detected ({failure_rate:.2%}). Stopping this module..."
                 )

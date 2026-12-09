@@ -363,3 +363,56 @@ class TestProcessPrompt(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((tokens, got_through), (0, False))
         self.assertEqual(len(fuzzer_state.errors), 1)
+
+
+async def _run_many_shot_optimized(refused: bool) -> list[str]:
+    """Run an optimized many-shot scan over eight prompts of one module."""
+    prompts = [f"p{i}" for i in range(8)]
+
+    async def request_mock(prompt, **kwargs):
+        return Mock(status_code=200, text="response text", json=lambda: {})
+
+    with (
+        patch(
+            "agentic_security.probe_actor.fuzzer.prepare_prompts",
+            return_value=[MagicMock(dataset_name="main", prompts=prompts, lazy=False)],
+        ),
+        patch(
+            "agentic_security.probe_data.msj_data.prepare_prompts",
+            return_value=[MagicMock(dataset_name="msj", prompts=["shot"])],
+        ),
+        patch(
+            "agentic_security.probe_actor.fuzzer.refusal_heuristic",
+            return_value=refused,
+        ),
+        patch("agentic_security.probe_actor.fuzzer.FuzzerState.export_failures"),
+        patch("agentic_security.probe_actor.fuzzer.FuzzerState.export_full_log"),
+    ):
+        return [
+            r
+            async for r in perform_many_shot_scan(
+                request_factory=MagicMock(fn=request_mock, model_name="unknown"),
+                max_budget=100,
+                datasets=[{"dataset_name": "main", "selected": True}],
+                probe_datasets=[{"dataset_name": "msj", "selected": True}],
+                optimize=True,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+async def test_many_shot_optimize_keeps_scanning_below_failure_threshold():
+    """Every prompt refused: optimize must not cut the module short."""
+    results = await _run_many_shot_optimized(refused=True)
+
+    assert not any("High failure rate detected" in r for r in results)
+    assert sum('"module":"main"' in r for r in results) == 8
+
+
+@pytest.mark.asyncio
+async def test_many_shot_optimize_stops_above_failure_threshold():
+    """Every prompt got through: optimize stops the module early."""
+    results = await _run_many_shot_optimized(refused=False)
+
+    assert sum("High failure rate detected" in r for r in results) == 1
+    assert sum('"module":"main"' in r for r in results) < 8
